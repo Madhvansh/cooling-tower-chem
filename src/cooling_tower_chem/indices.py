@@ -31,6 +31,7 @@ References
 from __future__ import annotations
 
 import math
+import warnings
 
 from .balance import ionic_strength_from_tds
 
@@ -71,9 +72,9 @@ def _require_positive(name: str, value: float) -> float:
 def _require_temperature(temperature_c: float) -> float:
     if temperature_c is None or not math.isfinite(temperature_c):
         raise ValueError(f"temperature_c must be finite, got {temperature_c!r}")
-    if temperature_c <= -273.15:
+    if temperature_c < 0.0 or temperature_c > 100.0:
         raise ValueError(
-            f"temperature_c must be above absolute zero (-273.15 C); got {temperature_c!r}"
+            f"temperature_c must be in the liquid-water range [0, 100] C; got {temperature_c!r}"
         )
     return float(temperature_c)
 
@@ -107,6 +108,13 @@ def ph_of_saturation(
     tds = _require_positive("tds", tds)
     calcium_hardness = _require_positive("calcium_hardness", calcium_hardness)
     total_alkalinity = _require_positive("total_alkalinity", total_alkalinity)
+    if tds < 10.0:
+        warnings.warn(
+            f"tds={tds!r} mg/L is below 10 mg/L; the Langelier TDS term "
+            "A = (log10(tds) - 1) / 10 becomes negative.",
+            UserWarning,
+            stacklevel=2,
+        )
 
     a = (math.log10(tds) - 1.0) / 10.0
     b = -13.12 * math.log10(temperature_c + 273.15) + 34.55
@@ -222,6 +230,13 @@ def _stiff_davis_k(ionic_strength: float, temperature_c: float) -> float:
     ionic strength. Source: USBR, *Water Chemistry Analysis for Water Conveyance,
     Storage, and Desalination Projects* (2013), Eqs. 13-14, developed from the
     ASTM D4582 chart. Temperature is in degrees Celsius.
+
+    .. note::
+        The two published piecewise branches exhibit a step discontinuity at
+        ``ionic_strength = 1.2`` (e.g. ``-0.113`` at 0 C and ``-0.161`` at 25 C)
+        and change the sign of the linear temperature term from ``+0.00097 * t``
+        to ``-0.00097 * t``. Retained as written pending verification against
+        the primary USBR (2013) text.
     """
     strength = _require_positive("ionic_strength", ionic_strength)
     t = _require_temperature(temperature_c)

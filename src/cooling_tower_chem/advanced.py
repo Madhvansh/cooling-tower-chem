@@ -23,8 +23,10 @@ Thermodynamic equilibrium constants are the Plummer & Busenberg (1982) fits
 (``T`` in kelvin); at 25 C they give ``pK1 = 6.352``, ``pK2 = 10.329``,
 ``pK_sp(calcite) = 8.480`` and ``log Kw = -13.995``. They are converted to
 conditional (concentration) constants with single-ion activity coefficients from
-the Davies equation, ``log gamma = -A z^2 (sqrt(I)/(1 + sqrt(I)) - 0.3 I)`` with
-``A = 0.509`` (its 25 C value), valid to an ionic strength of about 0.5 mol/L.
+the Davies equation, ``log gamma = -A(T) z^2 (sqrt(I)/(1 + sqrt(I)) - 0.3 I)``
+with temperature-dependent ``A(T)`` anchored to ``0.509`` at 25 C (Malmberg &
+Maryott 1956 dielectric constant and Kell 1975 water density), valid to an ionic
+strength of about 0.5 mol/L.
 
 References
 ----------
@@ -45,6 +47,7 @@ References
 from __future__ import annotations
 
 import math
+import warnings
 
 from .balance import ionic_strength_from_tds
 
@@ -52,6 +55,9 @@ __all__ = ["calcium_carbonate_precipitation_potential"]
 
 # Debye-Huckel / Davies "A" constant at 25 C (per the reference above).
 _A_DAVIES_25C = 0.509
+
+# Upper recommended ionic strength for the Davies equation (mol/L).
+_DAVIES_WARN_IONIC_STRENGTH = 0.5
 
 # Molar mass / equivalent weight of CaCO3, matching cooling_tower_chem.indices.
 _CACO3_MOLAR_MASS_MG = 100086.9  # mg per mol
@@ -73,9 +79,9 @@ def _require_positive(name: str, value: float) -> float:
 
 def _require_temperature(temperature_c: float) -> float:
     temperature_c = _require_finite("temperature_c", temperature_c)
-    if temperature_c <= -273.15:
+    if temperature_c < 0.0 or temperature_c > 100.0:
         raise ValueError(
-            f"temperature_c must be above absolute zero (-273.15 C), got {temperature_c!r}"
+            f"temperature_c must be in the liquid-water range [0, 100] C, got {temperature_c!r}"
         )
     return temperature_c
 
@@ -96,12 +102,51 @@ def _plummer_busenberg_constants(temperature_c: float) -> tuple[float, float, fl
     return 10.0**log_k1, 10.0**log_k2, 10.0**log_ksp, 10.0**log_kw
 
 
-def _davies_activity_coefficients(ionic_strength: float) -> tuple[float, float]:
+def _debye_huckel_raw(temperature_c: float) -> float:
+    """Molal Debye-Huckel slope ``A_m(T)`` using Malmberg-Maryott (1956) and Kell (1975)."""
+    t = temperature_c
+    t_k = t + 273.15
+    eps = 87.740 - 0.40008 * t + 9.398e-4 * t * t - 1.410e-6 * t * t * t
+    rho = (
+        999.83952
+        + 16.945176 * t
+        - 7.9870401e-3 * t * t
+        - 46.170461e-6 * t**3
+        + 105.56302e-9 * t**4
+        - 280.54253e-12 * t**5
+    ) / (1.0 + 16.897850e-3 * t) / 1000.0
+    return 1.824829238e6 * math.sqrt(rho) * (eps * t_k) ** (-1.5)
+
+
+_DEBYE_HUCKEL_RAW_25C = _debye_huckel_raw(25.0)
+
+
+def _debye_huckel_a(temperature_c: float) -> float:
+    """Temperature-dependent Debye-Huckel ``A(T)`` anchored to ``0.509`` at 25 C."""
+    return _A_DAVIES_25C * (_debye_huckel_raw(temperature_c) / _DEBYE_HUCKEL_RAW_25C)
+
+
+def _davies_activity_coefficients(
+    ionic_strength: float, temperature_c: float = 25.0
+) -> tuple[float, float]:
     """Davies-equation activity coefficients ``(gamma_1, gamma_2)`` for z = 1 and z = 2."""
+    a_t = _debye_huckel_a(temperature_c)
     sqrt_i = math.sqrt(ionic_strength)
     bracket = sqrt_i / (1.0 + sqrt_i) - 0.3 * ionic_strength
-    gamma_1 = 10.0 ** (-_A_DAVIES_25C * 1.0 * bracket)
-    gamma_2 = 10.0 ** (-_A_DAVIES_25C * 4.0 * bracket)
+    if bracket < 0.0:
+        raise ValueError(
+            f"ionic_strength={ionic_strength!r} mol/L is outside the physical Davies "
+            "regime (activity coefficients invert above gamma = 1.0)"
+        )
+    if ionic_strength > _DAVIES_WARN_IONIC_STRENGTH:
+        warnings.warn(
+            f"ionic_strength={ionic_strength!r} mol/L exceeds the typical Davies "
+            "applicability limit (~0.5 mol/L); activity coefficients lose accuracy.",
+            UserWarning,
+            stacklevel=2,
+        )
+    gamma_1 = 10.0 ** (-a_t * 1.0 * bracket)
+    gamma_2 = 10.0 ** (-a_t * 4.0 * bracket)
     return gamma_1, gamma_2
 
 
@@ -156,16 +201,21 @@ def calcium_carbonate_precipitation_potential(
     dependency-free Davies model carries no ion pairing (e.g. CaHCO3+, CaCO3-aq),
     so it tends to over-predict precipitation for hard, high-TDS water relative to
     an ion-pairing model such as PHREEQC. Supply a measured or model-derived
-    ``ionic_strength`` when accuracy matters. The Davies ``A`` is held at its
-    25 C value (0.509); the closed-system assumption (no CO2 exchange with the
-    atmosphere) suits a snapshot of a recirculating loop rather than an aerated
-    basin.
+    ``ionic_strength`` when accuracy matters. The Davies ``A(T)`` parameter
+    scales with temperature (anchored to ``0.509`` at 25 C); ionic strengths
+    above ``0.5 mol/L`` emit a ``UserWarning``, and ionic strengths where the
+    Davies term inverts (``gamma > 1.0``) raise ``ValueError``. The
+    closed-system assumption (no CO2 exchange with the atmosphere) suits a
+    snapshot of a recirculating loop rather than an aerated basin.
 
     Raises
     ------
     ValueError
-        If an input is non-finite or non-physical, or if neither ``tds`` nor
-        ``ionic_strength`` is provided.
+        If an input is non-finite or non-physical, if ``temperature_c`` is
+        outside ``[0, 100]`` C, if ``ionic_strength`` exceeds the physical
+        Davies regime, if ``(ph, total_alkalinity)`` implies negative total
+        inorganic carbon, or if neither ``tds`` nor ``ionic_strength`` is
+        provided.
     """
     ph = _require_finite("ph", ph)
     temperature_c = _require_temperature(temperature_c)
@@ -179,7 +229,7 @@ def calcium_carbonate_precipitation_potential(
         ionic_strength = _require_positive("ionic_strength", ionic_strength)
 
     k1, k2, ksp, kw = _plummer_busenberg_constants(temperature_c)
-    gamma_1, gamma_2 = _davies_activity_coefficients(ionic_strength)
+    gamma_1, gamma_2 = _davies_activity_coefficients(ionic_strength, temperature_c)
     # Conditional (concentration-based) constants; H+ is carried as an activity,
     # so pH = -log10(a_H+) and the carbonate/hydroxide species are concentrations.
     ck1 = k1 / gamma_1
@@ -216,6 +266,12 @@ def calcium_carbonate_precipitation_potential(
     ct_initial = (alk_total - ckw / h_initial + h_initial / gamma_1) / (
         alpha1_i + 2.0 * alpha2_i
     )
+    if ct_initial < 0.0:
+        raise ValueError(
+            "inconsistent ph and total_alkalinity: implied total inorganic carbon "
+            f"is negative ({ct_initial:.3e} mol/L); hydroxide alkalinity exceeds "
+            "total_alkalinity at this pH"
+        )
 
     def _saturation_gap(x: float) -> float:
         # x = mol/L of CaCO3 precipitated (>0) or dissolved (<0). Removing x

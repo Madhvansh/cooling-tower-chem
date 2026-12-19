@@ -24,7 +24,11 @@ from cooling_tower_chem import (
     calcium_carbonate_precipitation_potential,
     ionic_strength_from_tds,
 )
-from cooling_tower_chem.advanced import _plummer_busenberg_constants
+from cooling_tower_chem.advanced import (
+    _davies_activity_coefficients,
+    _debye_huckel_a,
+    _plummer_busenberg_constants,
+)
 
 
 def test_plummer_busenberg_constants_at_25c():
@@ -175,4 +179,67 @@ def test_temperature_below_absolute_zero_rejected():
         calcium_carbonate_precipitation_potential(
             ph=7.5, temperature_c=-300.0, calcium_hardness=300.0,
             total_alkalinity=150.0, ionic_strength=0.05,
+        )
+
+
+@pytest.mark.parametrize("bad_temp", [-10.0, -0.1, 100.1, 120.0])
+def test_temperature_outside_liquid_range_rejected(bad_temp):
+    with pytest.raises(ValueError):
+        calcium_carbonate_precipitation_potential(
+            ph=7.5, temperature_c=bad_temp, calcium_hardness=300.0,
+            total_alkalinity=150.0, ionic_strength=0.05,
+        )
+
+
+def test_temperature_liquid_range_endpoints_accepted():
+    c0 = calcium_carbonate_precipitation_potential(
+        ph=8.0, temperature_c=0.0, calcium_hardness=300.0,
+        total_alkalinity=150.0, ionic_strength=0.02,
+    )
+    c100 = calcium_carbonate_precipitation_potential(
+        ph=8.0, temperature_c=100.0, calcium_hardness=300.0,
+        total_alkalinity=150.0, ionic_strength=0.02,
+    )
+    assert math.isfinite(c0) and math.isfinite(c100)
+
+
+@pytest.mark.parametrize("impossible_ph", [11.0, 11.5, 12.0])
+def test_negative_implied_ct_rejected(impossible_ph):
+    """Physically impossible (pH, Alk) pairs where OH- exceeds alkalinity must fail."""
+    with pytest.raises(ValueError, match="negative"):
+        calcium_carbonate_precipitation_potential(
+            ph=impossible_ph,
+            temperature_c=25.0,
+            calcium_hardness=100.0,
+            total_alkalinity=50.0,
+            tds=500.0,
+        )
+
+
+def test_debye_huckel_a_temperature_scaling():
+    assert _debye_huckel_a(25.0) == pytest.approx(0.509, abs=1e-12)
+    a0 = _debye_huckel_a(0.0)
+    a60 = _debye_huckel_a(60.0)
+    a90 = _debye_huckel_a(90.0)
+    assert a0 < 0.509 < a60 < a90
+    assert a0 == pytest.approx(0.490, abs=0.002)
+    assert a60 == pytest.approx(0.543, abs=0.002)
+    assert a90 == pytest.approx(0.580, abs=0.002)
+
+
+def test_davies_ionic_strength_guards():
+    with pytest.warns(UserWarning, match="Davies"):
+        g1, g2 = _davies_activity_coefficients(0.7, 25.0)
+        assert 0.0 < g2 < g1 < 1.0
+
+    with pytest.raises(ValueError, match="Davies"):
+        _davies_activity_coefficients(2.5, 25.0)
+
+    with pytest.raises(ValueError, match="Davies"):
+        calcium_carbonate_precipitation_potential(
+            ph=7.5,
+            temperature_c=25.0,
+            calcium_hardness=300.0,
+            total_alkalinity=150.0,
+            tds=100000.0,
         )
