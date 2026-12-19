@@ -155,6 +155,35 @@ def test_temperature_below_absolute_zero_rejected():
         )
 
 
+@pytest.mark.parametrize("bad_temp", [-100.0, -0.1, 100.1, 150.0])
+def test_temperature_outside_liquid_range_rejected(bad_temp):
+    with pytest.raises(ValueError):
+        ph_of_saturation(
+            temperature_c=bad_temp, tds=400.0, calcium_hardness=240.0, total_alkalinity=180.0
+        )
+
+
+def test_temperature_liquid_range_endpoints_accepted():
+    assert math.isfinite(
+        ph_of_saturation(
+            temperature_c=0.0, tds=400.0, calcium_hardness=240.0, total_alkalinity=180.0
+        )
+    )
+    assert math.isfinite(
+        ph_of_saturation(
+            temperature_c=100.0, tds=400.0, calcium_hardness=240.0, total_alkalinity=180.0
+        )
+    )
+
+
+def test_low_tds_warns_negative_langelier_a():
+    with pytest.warns(UserWarning, match="negative"):
+        phs = ph_of_saturation(
+            temperature_c=25.0, tds=5.0, calcium_hardness=240.0, total_alkalinity=180.0
+        )
+    assert math.isfinite(phs)
+
+
 def test_larson_skold_rejects_negative_and_zero_alkalinity():
     with pytest.raises(ValueError):
         larson_skold_index(chloride=-1.0, sulfate=50.0, total_alkalinity=150.0)
